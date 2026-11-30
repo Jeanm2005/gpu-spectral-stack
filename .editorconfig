@@ -1,0 +1,22 @@
+# Editor settings for every file in the repository (https://editorconfig.org). VS Code reads this
+# file with the EditorConfig extension; most other editors read it natively.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{py,yaml,yml,toml,cfg}]
+indent_style = space
+indent_size = 4
+
+[*.{yaml,yml}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+[{Makefile,*.mk}]
+indent_style = tab

@@ -1,0 +1,27 @@
+# device: NVIDIA GeForce RTX 5080 Laptop GPU
+# torch 2.14.1+cu130, CUDA 13.0
+# shape: batch 32, width 32, 128 x 128 grid, 12 modes, 4 layers
+# timing: CUDA events, 3 warm-up calls, median of 5 rounds of 20; time_ms is per call
+# gflops and gbps are not computed for these rows (0)
+op,impl,n,batch,time_ms,min_ms,max_ms,gflops,gbps
+conv_fwd,torch,128,32,1.814779,1.579832,2.308317,0.0,0.0
+conv_fwd_bwd,torch,128,32,6.241862,6.057410,6.254678,0.0,0.0
+fno_step,torch,128,32,51.491626,51.323511,54.010956,0.0,0.0
+conv_fwd,torch_manual,128,32,1.636211,1.610226,1.691826,0.0,0.0
+conv_fwd_bwd,torch_manual,128,32,4.250867,4.006190,4.589537,0.0,0.0
+fno_step,torch_manual,128,32,40.743213,40.273087,41.007416,0.0,0.0
+conv_fwd,spectral:naive,128,32,8.664869,8.286506,9.360259,0.0,0.0
+conv_fwd_bwd,spectral:naive,128,32,18.111154,17.776575,19.238571,0.0,0.0
+fno_step,spectral:naive,128,32,97.510394,96.832977,98.115936,0.0,0.0
+conv_fwd,spectral:stockham_r2,128,32,0.546616,0.512082,0.599234,0.0,0.0
+conv_fwd_bwd,spectral:stockham_r2,128,32,1.904904,1.896453,1.966053,0.0,0.0
+fno_step,spectral:stockham_r2,128,32,31.120273,28.998297,31.772980,0.0,0.0
+conv_fwd,spectral:stockham_r4,128,32,0.371053,0.364840,0.400386,0.0,0.0
+conv_fwd_bwd,spectral:stockham_r4,128,32,1.576584,1.540938,1.752538,0.0,0.0
+fno_step,spectral:stockham_r4,128,32,29.966132,28.399432,30.643024,0.0,0.0
+conv_fwd,spectral:stockham_r8,128,32,0.373003,0.367938,0.385027,0.0,0.0
+conv_fwd_bwd,spectral:stockham_r8,128,32,1.613734,1.590821,1.658451,0.0,0.0
+fno_step,spectral:stockham_r8,128,32,30.007932,29.402914,30.944363,0.0,0.0
+conv_fwd,spectral:stockham_r8_table,128,32,0.429722,0.428331,0.446261,0.0,0.0
+conv_fwd_bwd,spectral:stockham_r8_table,128,32,1.582218,1.564640,1.705157,0.0,0.0
+fno_step,spectral:stockham_r8_table,128,32,30.149448,27.943942,30.756805,0.0,0.0
