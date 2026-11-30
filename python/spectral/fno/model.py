@@ -16,55 +16,29 @@ A spectral convolution keeps only the lowest modes of rfft2(v): rows 0 .. m1-1 a
 same weights work with every backend. Each kept mode is mixed across channels by its own learned
 complex C_in x C_out matrix; every other mode is set to zero.
 
-The convolution itself is a plain function chosen by name (SPECTRAL_CONV_BACKENDS), so the
-layer can switch from torch.fft to our own kernels (Task 3.4) without changing the model.
+The convolution itself is a plain function chosen by name (fno.spectral_conv.get_backend), so
+the layer switches from torch.fft to our own kernels (Task 3.4) without changing the model.
 """
 
 from __future__ import annotations
-
-from collections.abc import Callable
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 
+from .spectral_conv import get_backend, spectral_conv2d_torch
 
-def spectral_conv2d_torch(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
-    """The reference spectral convolution, on torch.fft.
-
-    x: (B, C_in, n1, n2) real. weight: (C_in, C_out, 2 m1, m2) complex, is the truncated layout
-    Returns (B, C_out, n1, n2) real.
-    """
-    n1, n2 = x.shape[-2:]
-    _, c_out, two_m1, m2 = weight.shape
-    m1 = two_m1 // 2
-
-    x_ft = torch.fft.rfft2(x)  # (B, C_in, n1, n2 // 2 + 1)
-    modes = torch.cat([x_ft[..., :m1, :m2], x_ft[..., n1 - m1 :, :m2]], dim=-2)
-    mixed = torch.einsum("bixy,ioxy->boxy", modes, weight)
-
-    out_ft = x_ft.new_zeros(x.shape[0], c_out, n1, n2 // 2 + 1)
-    out_ft[..., :m1, :m2] = mixed[..., :m1, :]
-    out_ft[..., n1 - m1 :, :m2] = mixed[..., m1:, :]
-    return torch.fft.irfft2(out_ft, s=(n1, n2))
-
-
-# Every implementation of the spectral convolution, by name.
-SPECTRAL_CONV_BACKENDS: dict[str, Callable[[torch.Tensor, torch.Tensor], torch.Tensor]] = {
-    "torch": spectral_conv2d_torch,
-}
+__all__ = ["FNO2d", "SpectralConv2d", "relative_l2", "spectral_conv2d_torch"]
 
 
 class SpectralConv2d(nn.Module):
     def __init__(self, c_in: int, c_out: int, m1: int, m2: int, backend: str = "torch"):
         super().__init__()
-        if backend not in SPECTRAL_CONV_BACKENDS:
-            raise ValueError(
-                f"unknown backend {backend!r}; available: {sorted(SPECTRAL_CONV_BACKENDS)}"
-            )
+        self.conv = get_backend(backend)  # raises for an unknown backend
         if m1 < 1 or m2 < 1:
             raise ValueError(f"need m1, m2 >= 1, got {m1}, {m2}")
         self.m1, self.m2, self.backend = m1, m2, backend
+        # Li et al.'s initialization: uniform real and imaginary parts, scaled by 1/(C_in C_out).
         scale = 1.0 / (c_in * c_out)
         self.weight = nn.Parameter(scale * torch.rand(c_in, c_out, 2 * m1, m2, dtype=torch.cfloat))
 
@@ -75,7 +49,7 @@ class SpectralConv2d(nn.Module):
                 f"{self.m1} x {self.m2} modes do not fit a {n1} x {n2} grid: "
                 f"need 2 m1 <= {n1} and m2 <= {n2 // 2 + 1}"
             )
-        return SPECTRAL_CONV_BACKENDS[self.backend](x, self.weight)
+        return self.conv(x, self.weight)
 
     def extra_repr(self) -> str:
         c_in, c_out = self.weight.shape[:2]
