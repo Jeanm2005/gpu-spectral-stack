@@ -49,7 +49,8 @@ class SpectralConv2d(nn.Module):
                 f"{self.m1} x {self.m2} modes do not fit a {n1} x {n2} grid: "
                 f"need 2 m1 <= {n1} and m2 <= {n2 // 2 + 1}"
             )
-        return self.conv(x, self.weight)
+        with torch.autocast(x.device.type, enabled=False):
+            return self.conv(x.to(self.weight.real.dtype), self.weight)
 
     def extra_repr(self) -> str:
         c_in, c_out = self.weight.shape[:2]

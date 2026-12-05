@@ -10,7 +10,9 @@ What a run does:
                 into training
     normalize   vorticity divided by its RMS over the first training trajectories; log-viscosity
                 mapped to [-1, 1] over the dataset's viscosity range. Both go into the checkpoint
-    train       AdamW, cosine learning-rate decay over the epochs, relative L2 loss
+    train       AdamW, cosine learning-rate decay over the epochs, relative L2 loss;
+                train.precision=bf16 runs everything but the spectral convolutions under
+                bfloat16 autocast (the loss and the spectral convolutions stay in float32)
     evaluate    every epoch: mean relative L2 of one-step predictions over every test window
     record      parameters (the config, the dataset's config hash and DVC hash, the git commit),
                 per-epoch metrics (errors, learning rate, time, throughput, peak GPU memory),
@@ -109,19 +111,33 @@ def batches(loader, device: torch.device):
             yield {k: v.to(device) for k, v in batch.items()}
 
 
+PRECISIONS = ("fp32", "bf16")
+
+
+def autocast(precision: str, device: torch.device):
+    """bfloat16 autocast for precision "bf16", a no-op for "fp32". bfloat16 has float32's
+    exponent range, so unlike float16 it needs no gradient scaler."""
+    if precision not in PRECISIONS:
+        raise ValueError(f"unknown precision {precision!r}: use one of {PRECISIONS}")
+    return torch.autocast(device.type, dtype=torch.bfloat16, enabled=precision == "bf16")
+
+
 def step_inputs(batch: dict, normalizer: Normalizer):
     return normalizer.frames(batch["input"]), normalizer.viscosity(batch["viscosity"])
 
 
 @torch.no_grad()
-def evaluate(model, loader, normalizer: Normalizer, device: torch.device) -> float:
+def evaluate(
+    model, loader, normalizer: Normalizer, device: torch.device, precision: str = "fp32"
+) -> float:
     """Mean relative L2 error of one-step predictions over every window in `loader`."""
     model.eval()
     total, count = 0.0, 0
     for batch in batches(loader, device):
         frames, nu = step_inputs(batch, normalizer)
-        prediction = model(frames, nu)
-        errors = relative_l2(prediction, normalizer.frames(batch["target"]))
+        with autocast(precision, device):
+            prediction = model(frames, nu)
+        errors = relative_l2(prediction.float(), normalizer.frames(batch["target"]))
         total += float(errors.sum())
         count += errors.numel()
     return total / max(count, 1)
@@ -153,6 +169,8 @@ def build_model(config: Config) -> FNO2d:
 def train(config: Config, tracker: Tracker) -> dict:
     """Trains, evaluates, checkpoints, and records one run. Returns the final metrics."""
     device = torch.device(config.train.device)
+    precision = config.train.precision
+    autocast(precision, device)  # rejects an unknown precision before anything runs
     torch.manual_seed(config.seed)
 
     dataset = open_dataset(config.data.path)
@@ -220,7 +238,9 @@ def train(config: Config, tracker: Tracker) -> dict:
             total, count = 0.0, 0
             for batch in batches(train_loader, device):
                 frames, nu = step_inputs(batch, normalizer)
-                errors = relative_l2(model(frames, nu), normalizer.frames(batch["target"]))
+                with autocast(precision, device):
+                    prediction = model(frames, nu)
+                errors = relative_l2(prediction.float(), normalizer.frames(batch["target"]))
                 loss = errors.mean()
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
@@ -233,7 +253,7 @@ def train(config: Config, tracker: Tracker) -> dict:
             lr = scheduler.get_last_lr()[0]
             scheduler.step()
 
-            test_error = evaluate(model, test_loader, normalizer, device)
+            test_error = evaluate(model, test_loader, normalizer, device, precision)
             metrics = {
                 "train_rel_l2": total / max(count, 1),
                 "test_rel_l2": test_error,
