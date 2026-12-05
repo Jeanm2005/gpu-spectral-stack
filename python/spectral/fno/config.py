@@ -41,7 +41,8 @@ class TrainConfig:
     weight_decay: float = 1.0e-4
     device: str = "cuda"
     resume: bool = False  # continue from the run's latest checkpoint if there is one
-    precision: str = "fp32" # or "bf16": autocast everything but the spectral convolutions
+    precision: str = "fp32"  # or "bf16": autocast everything but the spectral convolutions
+
 
 @dataclass
 class TrackingConfig:
