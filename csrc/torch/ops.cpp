@@ -19,12 +19,14 @@
 #include "fft/fft2d.hpp"
 #include "fft/pruned.hpp"
 #include "fft/registry.hpp"
+#include "ops/mode_mix.hpp"
 #include "ops/scale.hpp"
 
 #include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -418,6 +420,109 @@ at::Tensor irfft2_modes_cuda(const at::Tensor& modes, int64_t n1, int64_t n2,
     return y;
 }
 
+// --- per-mode complex products of the spectral convolution (ops/mode_mix.hpp) ----------------
+//
+// x: (B, C_in, 2 m1, m2), w: (C_in, C_out, 2 m1, m2), grad_y: (B, C_out, 2 m1, m2), all
+// complex64 on one CUDA device; col_scale: None or (m2,) float32, one scale per kept column.
+
+spectral::MixShape mix_shape(const at::Tensor& x_like, const at::Tensor& w, const char* op)
+{
+    TORCH_CHECK(x_like.dim() == 4 && w.dim() == 4, op, ": expected 4-D (B, C, 2 m1, m2) and "
+                "(C_in, C_out, 2 m1, m2) tensors");
+    TORCH_CHECK(x_like.size(2) == w.size(2) && x_like.size(3) == w.size(3), op,
+                ": the mode dimensions of ", x_like.sizes(), " and ", w.sizes(), " differ");
+    TORCH_CHECK(x_like.device() == w.device(), op, ": tensors are on different devices");
+    const int64_t modes = w.size(2) * w.size(3);
+    for (const int64_t v : {x_like.size(0), w.size(0), w.size(1), modes}) {
+        TORCH_CHECK(v > 0 && v <= INT_MAX / 4, op, ": sizes must be positive and fit an int");
+    }
+    TORCH_CHECK(w.numel() <= INT_MAX && x_like.numel() <= INT_MAX, op, ": tensors too large");
+    return spectral::MixShape{static_cast<int>(x_like.size(0)), static_cast<int>(w.size(0)),
+                              static_cast<int>(w.size(1)), static_cast<int>(modes),
+                              static_cast<int>(w.size(3))};
+}
+
+// nullptr (a scale of 1) when col_scale is None.
+const float* col_scale_ptr(const std::optional<at::Tensor>& maybe_scale, const at::Tensor& like,
+                           int64_t m2, const char* op)
+{
+    if (!maybe_scale.has_value()) {
+        return nullptr;
+    }
+    const at::Tensor& col_scale = *maybe_scale;
+    TORCH_CHECK(col_scale.device() == like.device() && col_scale.scalar_type() == at::kFloat &&
+                    col_scale.dim() == 1 && col_scale.size(0) == m2 && col_scale.is_contiguous(),
+                op, ": col_scale must be a contiguous float32 vector of length m2 = ", m2,
+                " on the same device");
+    return col_scale.const_data_ptr<float>();
+}
+
+at::Tensor mode_mix_cuda(const at::Tensor& x, const at::Tensor& w)
+{
+    check_complex64_cuda(x, "x");
+    check_complex64_cuda(w, "w");
+    const spectral::MixShape s = mix_shape(x, w, "mode_mix");
+    TORCH_CHECK(x.size(1) == w.size(0), "mode_mix: x has ", x.size(1), " channels, w expects ",
+                w.size(0));
+    const c10::cuda::CUDAGuard device_guard(x.device());
+    const at::Tensor xc = x.contiguous();
+    const at::Tensor wc = w.contiguous();
+    at::Tensor y = at::empty({x.size(0), w.size(1), w.size(2), w.size(3)}, x.options());
+    spectral::mix_forward(as_cf32(xc), as_cf32(wc), as_cf32_mut(y), s,
+                          at::cuda::getCurrentCUDAStream());
+    return y;
+}
+
+at::Tensor mode_mix_grad_input_cuda(const at::Tensor& grad_y, const at::Tensor& w,
+                                    const std::optional<at::Tensor>& col_scale)
+{
+    check_complex64_cuda(grad_y, "grad_y");
+    check_complex64_cuda(w, "w");
+    const spectral::MixShape s = mix_shape(grad_y, w, "mode_mix_grad_input");
+    TORCH_CHECK(grad_y.size(1) == w.size(1), "mode_mix_grad_input: grad_y has ", grad_y.size(1),
+                " channels, w produces ", w.size(1));
+    const float* scale = col_scale_ptr(col_scale, w, w.size(3), "mode_mix_grad_input");
+    const c10::cuda::CUDAGuard device_guard(w.device());
+    const at::Tensor gc = grad_y.contiguous();
+    const at::Tensor wc = w.contiguous();
+    at::Tensor grad_x = at::empty({grad_y.size(0), w.size(0), w.size(2), w.size(3)},
+                                  grad_y.options());
+    spectral::mix_grad_input(as_cf32(gc), as_cf32(wc), as_cf32_mut(grad_x), scale, s,
+                             at::cuda::getCurrentCUDAStream());
+    return grad_x;
+}
+
+at::Tensor mode_mix_grad_weight_cuda(const at::Tensor& x, const at::Tensor& grad_y,
+                                     const std::optional<at::Tensor>& col_scale)
+{
+    check_complex64_cuda(x, "x");
+    check_complex64_cuda(grad_y, "grad_y");
+    TORCH_CHECK(x.dim() == 4 && grad_y.dim() == 4 && x.size(0) == grad_y.size(0),
+                "mode_mix_grad_weight: x and grad_y must be 4-D with the same batch");
+    TORCH_CHECK(grad_y.size(2) == x.size(2) && grad_y.size(3) == x.size(3),
+                "mode_mix_grad_weight: the mode dimensions of x and grad_y differ");
+    TORCH_CHECK(x.device() == grad_y.device(), "mode_mix_grad_weight: different devices");
+    const int64_t modes = x.size(2) * x.size(3);
+    for (const int64_t v : {x.size(0), x.size(1), grad_y.size(1), modes}) {
+        TORCH_CHECK(v > 0 && v <= INT_MAX / 4, "mode_mix_grad_weight: sizes must be positive "
+                    "and fit an int");
+    }
+    TORCH_CHECK(x.numel() <= INT_MAX && grad_y.numel() <= INT_MAX &&
+                    x.size(1) * grad_y.size(1) * modes <= INT_MAX,
+                "mode_mix_grad_weight: tensors too large");
+    const spectral::MixShape s{static_cast<int>(x.size(0)), static_cast<int>(x.size(1)),
+                               static_cast<int>(grad_y.size(1)), static_cast<int>(modes),
+                               static_cast<int>(x.size(3))};
+    const float* scale = col_scale_ptr(col_scale, x, x.size(3), "mode_mix_grad_weight");
+    const c10::cuda::CUDAGuard device_guard(x.device());
+    const at::Tensor xc = x.contiguous();
+    const at::Tensor gc = grad_y.contiguous();
+    at::Tensor grad_w = at::empty({x.size(1), grad_y.size(1), x.size(2), x.size(3)}, x.options());
+    spectral::mix_grad_weight(as_cf32(xc), as_cf32(gc), as_cf32_mut(grad_w), scale, s,
+                              at::cuda::getCurrentCUDAStream());
+    return grad_w;
+}
+
 // spectral._C.fft_impls(): the names in fft/registry.hpp, in order, as a tuple of str.
 PyObject* py_fft_impls(PyObject*, PyObject*)
 {
@@ -458,6 +563,9 @@ TORCH_LIBRARY(spectral, m)
           " -> Tensor");
     m.def("rfft2_modes(Tensor x, int m1, int m2, str impl=\"naive\") -> Tensor");
     m.def("irfft2_modes(Tensor modes, int n1, int n2, str impl=\"naive\") -> Tensor");
+    m.def("mode_mix(Tensor x, Tensor w) -> Tensor");
+    m.def("mode_mix_grad_input(Tensor grad_y, Tensor w, Tensor? col_scale=None) -> Tensor");
+    m.def("mode_mix_grad_weight(Tensor x, Tensor grad_y, Tensor? col_scale=None) -> Tensor");
 }
 
 TORCH_LIBRARY_IMPL(spectral, CUDA, m)
@@ -472,6 +580,9 @@ TORCH_LIBRARY_IMPL(spectral, CUDA, m)
     m.impl("fft_c2c_pruned", &fft_c2c_pruned_cuda);
     m.impl("rfft2_modes", &rfft2_modes_cuda);
     m.impl("irfft2_modes", &irfft2_modes_cuda);
+    m.impl("mode_mix", &mode_mix_cuda);
+    m.impl("mode_mix_grad_input", &mode_mix_grad_input_cuda);
+    m.impl("mode_mix_grad_weight", &mode_mix_grad_weight_cuda);
 }
 
 // Importing spectral._C from Python runs this. Loading the shared library runs the

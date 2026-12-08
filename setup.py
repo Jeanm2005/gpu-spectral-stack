@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 SOURCES = [
     "csrc/torch/ops.cpp",
     "csrc/ops/scale.cu",
+    "csrc/ops/mode_mix.cu",
     "csrc/fft/fft2d.cu",
     "csrc/fft/naive.cu",
     "csrc/fft/pruned.cu",

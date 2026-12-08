@@ -1,4 +1,4 @@
-"""The spectral convolution of an FNO layer, and its backends (Tasks 3.3 and 3.4).
+"""The spectral convolution of an FNO layer, and its backends (Tasks 3.3, 3.4, and 3.6).
 
     y = irfft2_from_modes( einsum(rfft2_truncated(x), W) )
 
@@ -13,6 +13,8 @@ Backends, by name (get_backend):
     spectral            our CUDA kernels (spectral.rfft2_truncated, spectral.irfft2_from_modes)
                         with the hand-derived backward, on the default FFT implementation
     spectral:<impl>     the same on one named implementation, e.g. spectral:naive
+    fused, fused:<impl> the same transforms, with the per-mode products (forward and both
+                        gradients) on our mode-mixing kernel instead of torch.einsum (Task 3.6)
 
 The backward (SpectralConv2dFunction). Write T for the truncated forward transform and T+ for its
 inverse, N = n1 n2, and w[j] for the weight of column j: 1 for column 0 and for the Nyquist
@@ -115,41 +117,69 @@ def column_weights(m2: int, n2: int, like: torch.Tensor) -> torch.Tensor:
     return w
 
 
+@dataclass(frozen=True)
+class Mixing:
+    """The per-mode complex products of the layer and of its backward pass (Task 3.6).
+
+    forward(modes, weight)                  sum_i modes[b, i] weight[i, o]
+    grad_input(grad, weight)                sum_o grad[b, o] conj(weight[i, o])
+    grad_weight(modes, grad, col_scale)     col_scale * sum_b conj(modes[b, i]) grad[b, o]
+
+    col_scale is a float vector over the kept columns (m2,).
+    """
+
+    forward: Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
+    grad_input: Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
+    grad_weight: Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]
+    name: str
+
+
+EINSUM_MIXING = Mixing(
+    lambda modes, weight: torch.einsum("bixy,ioxy->boxy", modes, weight),
+    lambda grad, weight: torch.einsum("boxy,ioxy->bixy", grad, weight.conj()),
+    lambda modes, grad, col_scale: torch.einsum("bixy,boxy->ioxy", modes.conj(), grad) * col_scale,
+    "einsum",
+)
+
+
 class SpectralConv2dFunction(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x: torch.Tensor, weight: torch.Tensor, transforms: Transforms):
+    def forward(ctx, x: torch.Tensor, weight: torch.Tensor, transforms: Transforms, mixing: Mixing):
         n1, n2 = x.shape[-2:]
         m1, m2 = weight.shape[-2] // 2, weight.shape[-1]
         modes = transforms.forward(x, m1, m2)
-        mixed = torch.einsum("bixy,ioxy->boxy", modes, weight)
+        mixed = mixing.forward(modes, weight)
         ctx.save_for_backward(modes, weight)
-        ctx.transforms, ctx.shape = transforms, (n1, n2)
+        ctx.transforms, ctx.mixing, ctx.shape = transforms, mixing, (n1, n2)
         return transforms.inverse(mixed.contiguous(), (n1, n2))
 
     @staticmethod
     def backward(ctx, grad_y: torch.Tensor):
         modes, weight = ctx.saved_tensors
-        transforms, (n1, n2) = ctx.transforms, ctx.shape
+        transforms, mixing, (n1, n2) = ctx.transforms, ctx.mixing, ctx.shape
         m1, m2 = weight.shape[-2] // 2, weight.shape[-1]
-        w = column_weights(m2, n2, modes)
 
-        # Adjoint of the inverse transform: g_mixed = (w / N) * T(g_y).
-        grad_mixed = transforms.forward(grad_y.contiguous(), m1, m2) * (w / (n1 * n2))
+        # The adjoint of the inverse transform is g_mixed = (w / N) * T(g_y). The scale goes into
+        # the weight gradient's product; in the input gradient it cancels against the adjoint of
+        # the forward transform, g_x = N * T+(g_modes / w), leaving g_x = T+(T(g_y) conj(W)).
+        grad_t = transforms.forward(grad_y.contiguous(), m1, m2)
 
         grad_x = grad_weight = None
         if ctx.needs_input_grad[1]:
-            grad_weight = torch.einsum("bixy,boxy->ioxy", modes.conj(), grad_mixed)
+            col_scale = column_weights(m2, n2, modes) / (n1 * n2)
+            grad_weight = mixing.grad_weight(modes, grad_t, col_scale)
         if ctx.needs_input_grad[0]:
-            grad_modes = torch.einsum("boxy,ioxy->bixy", grad_mixed, weight.conj())
-            # Adjoint of the forward transform: g_x = N * T+(g_modes / w).
-            grad_x = transforms.inverse((grad_modes / w).contiguous(), (n1, n2)) * (n1 * n2)
-        return grad_x, grad_weight, None
+            grad_x = transforms.inverse(mixing.grad_input(grad_t, weight).contiguous(), (n1, n2))
+        return grad_x, grad_weight, None, None
 
 
 def spectral_conv2d_manual(
-    x: torch.Tensor, weight: torch.Tensor, transforms: Transforms = TORCH_TRANSFORMS
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    transforms: Transforms = TORCH_TRANSFORMS,
+    mixing: Mixing = EINSUM_MIXING,
 ) -> torch.Tensor:
-    return SpectralConv2dFunction.apply(x, weight, transforms)
+    return SpectralConv2dFunction.apply(x, weight, transforms, mixing)
 
 
 # --- our CUDA kernels -----------------------------------------------------------------------
@@ -174,6 +204,21 @@ def spectral_transforms(impl: str = DEFAULT_IMPL) -> Transforms:
     return Transforms(forward, inverse, impl)
 
 
+def fused_mixing() -> Mixing:
+    """The products on our kernel (csrc/ops/mode_mix.cu), straight in the truncated layout:
+    no permutes or copies around them, and the weight gradient's scale applied in the kernel."""
+    from .. import ops
+
+    return Mixing(
+        ops.mode_mix,
+        ops.mode_mix_grad_input,
+        lambda modes, grad, col_scale: ops.mode_mix_grad_weight(
+            modes, grad, col_scale.float().contiguous()
+        ),
+        "fused",
+    )
+
+
 def _check_cuda_float32(x: torch.Tensor) -> None:
     if not x.is_cuda or x.dtype != torch.float32:
         raise ValueError(
@@ -191,9 +236,12 @@ def get_backend(name: str) -> SpectralConv:
         return spectral_conv2d_torch
     if name == "torch_manual":
         return spectral_conv2d_manual
-    if name == "spectral" or name.startswith("spectral:"):
-        transforms = spectral_transforms(name.partition(":")[2] or DEFAULT_IMPL)
-        return lambda x, weight: spectral_conv2d_manual(x, weight, transforms)
+    kind, _, impl = name.partition(":")
+    if kind in ("spectral", "fused"):
+        transforms = spectral_transforms(impl or DEFAULT_IMPL)
+        mixing = fused_mixing() if kind == "fused" else EINSUM_MIXING
+        return lambda x, weight: spectral_conv2d_manual(x, weight, transforms, mixing)
     raise ValueError(
-        f"unknown backend {name!r}; available: torch, torch_manual, spectral, spectral:<impl>"
+        f"unknown backend {name!r}; available: torch, torch_manual, spectral, spectral:<impl>, "
+        "fused, fused:<impl>"
     )

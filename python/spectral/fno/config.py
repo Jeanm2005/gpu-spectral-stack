@@ -30,7 +30,9 @@ class ModelConfig:
     width: int = 32
     layers: int = 4
     projection: int = 128
-    backend: str = "torch"  #  torch, torch_manual, spectral, spectral:<impl> (fno.spectral_conv)
+    backend: str = (
+        "torch"  # torch, torch_manual, spectral[:<impl>], fused[:<impl>] (fno.spectral_conv)
+    )
 
 
 @dataclass

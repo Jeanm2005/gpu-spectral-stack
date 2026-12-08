@@ -109,10 +109,22 @@ def relative_error(a: torch.Tensor, b: torch.Tensor) -> float:
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("impl", ["default", "naive", "stockham_r2", "stockham_r4", "stockham_r8"])
+@pytest.mark.parametrize(
+    "backend",
+    [
+        "spectral",
+        "spectral:naive",
+        "spectral:stockham_r2",
+        "spectral:stockham_r4",
+        "spectral:stockham_r8",
+        "fused",
+        "fused:naive",
+        "fused:stockham_r8",
+    ],
+)
 @pytest.mark.parametrize(("n1", "n2", "m1", "m2"), [(64, 64, 12, 12), (128, 128, 12, 12), *SHAPES])
-def test_our_kernels_match_autograd(impl, n1, n2, m1, m2):
-    conv = get_backend("spectral" if impl == "default" else f"spectral:{impl}")
+def test_our_kernels_match_autograd(backend, n1, n2, m1, m2):
+    conv = get_backend(backend)
     x, w = random_inputs(n1, n2, m1, m2, b=4, c_in=8, c_out=8, dtype=torch.float32, device="cuda")
     g = torch.randn(4, 8, n1, n2, device="cuda")
     y_ref = spectral_conv2d_torch(x, w)
@@ -125,8 +137,9 @@ def test_our_kernels_match_autograd(impl, n1, n2, m1, m2):
 
 
 @pytest.mark.gpu
-def test_spectral_backend_rejects_cpu_and_float64_inputs():
-    conv = get_backend("spectral")
+@pytest.mark.parametrize("backend", ["spectral", "fused"])
+def test_spectral_backend_rejects_cpu_and_float64_inputs(backend):
+    conv = get_backend(backend)
     x, w = random_inputs(16, 16, 3, 4)
     with pytest.raises(ValueError, match="float32 CUDA"):
         conv(x, w)
