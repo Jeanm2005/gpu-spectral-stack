@@ -1,7 +1,8 @@
 """Times the FNO's spectral convolution and a full training step for every backend (Task 3.5):
 PyTorch's torch.fft with autograd, torch.fft with our hand-derived backward, and our CUDA kernels
 with each FFT implementation. The Stockham implementations compute only the kept modes inside
-the kernel (pruned transforms); naive computes the full transform and gathers.
+the kernel (pruned transforms); naive computes the full transform and gathers. fused:<default>
+adds our per-mode mixing kernel (Task 3.6) to the default implementation.
 
     python bench/bench_fno.py --out docs/results/bench_fno.csv
 
@@ -32,8 +33,12 @@ def default_backends(device: str) -> list[str]:
     backends = ["torch", "torch_manual"]
     if device == "cuda":
         from spectral import FFT_IMPLS
+        from spectral.fno.spectral_conv import DEFAULT_IMPL
 
         backends += [f"spectral:{impl}" for impl in FFT_IMPLS]
+        backends.append(
+            f"fused:{DEFAULT_IMPL}"
+        )  # against spectral:{DEFAULT_IMPL}: the mixing kernel
     return backends
 
 
