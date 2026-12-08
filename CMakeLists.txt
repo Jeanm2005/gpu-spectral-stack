@@ -34,6 +34,7 @@ set(SPECTRAL_COMPILE_OPTIONS
 add_library(spectral_core STATIC
   csrc/common/bench.cpp
   csrc/ops/scale.cu
+  csrc/ops/mode_mix.cu
   csrc/fft/fft2d.cu
   csrc/fft/naive.cu
   csrc/fft/pruned.cu

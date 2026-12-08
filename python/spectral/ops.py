@@ -112,3 +112,26 @@ def irfft2_from_modes(
     dropped mode taken as zero (spectral.reference.irfft2_from_modes)."""
     n1, n2 = shape
     return torch.ops.spectral.irfft2_modes.default(modes, n1, n2, impl)
+
+
+def mode_mix(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    """Per-mode complex products of the FNO spectral convolution, in the truncated layout:
+    y[b, o, k, l] = sum_i x[b, i, k, l] w[i, o, k, l], with x (B, C_in, 2 m1, m2) and
+    w (C_in, C_out, 2 m1, m2) complex64. The same as torch.einsum("bixy,ioxy->boxy", x, w)."""
+    return torch.ops.spectral.mode_mix.default(x, w)
+
+
+def mode_mix_grad_input(
+    grad_y: torch.Tensor, w: torch.Tensor, col_scale: torch.Tensor | None = None
+) -> torch.Tensor:
+    """sum_o grad_y[b, o] conj(w[i, o]) per mode, times col_scale[l] (float32, length m2)
+    for the modes in kept column l when it is given."""
+    return torch.ops.spectral.mode_mix_grad_input.default(grad_y, w, col_scale)
+
+
+def mode_mix_grad_weight(
+    x: torch.Tensor, grad_y: torch.Tensor, col_scale: torch.Tensor | None = None
+) -> torch.Tensor:
+    """sum_b conj(x[b, i]) grad_y[b, o] per mode, times col_scale[l] for the modes in kept
+    column l when it is given."""
+    return torch.ops.spectral.mode_mix_grad_weight.default(x, grad_y, col_scale)
