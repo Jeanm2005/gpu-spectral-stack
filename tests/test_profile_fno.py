@@ -19,6 +19,7 @@ def load_tool(name: str = "profile_fno"):
     ("name", "expected"),
     [
         ("spectral::rfft2_modes", "fft (ours)"),
+        ("spectral::mode_mix_grad_weight", "mode mixing"),
         ("aten::_fft_r2c", "fft (torch.fft)"),
         ("aten::bmm", "mode mixing"),
         ("aten::cudnn_convolution", "1x1 conv"),
