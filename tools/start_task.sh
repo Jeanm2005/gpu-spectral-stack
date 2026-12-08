@@ -2,7 +2,7 @@
 # Starts a roadmap task on a fresh branch from an up-to-date main:
 #
 #   tools/start_task.sh task-3.1-harness
-set --euo pipefail
+set -euo pipefail
 cd "$(dirname "$0")/.."
 
 name=${1:?usage: tools/start_task.sh BRANCH-NAME}
