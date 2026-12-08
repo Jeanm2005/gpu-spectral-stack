@@ -28,6 +28,7 @@ repeated runs agree closely rather than bit for bit.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import math
 import sys
 import time
@@ -120,6 +121,23 @@ def autocast(precision: str, device: torch.device):
     if precision not in PRECISIONS:
         raise ValueError(f"unknown precision {precision!r}: use one of {PRECISIONS}")
     return torch.autocast(device.type, dtype=torch.bfloat16, enabled=precision == "bf16")
+
+
+@contextlib.contextmanager
+def cpu_bf16_backward(precision: str, device: torch.device):
+    """Wrap a whole training step (forward and backward) in this. On the CPU in bf16 it turns
+    oneDNN off: oneDNN has no bfloat16 convolution backward on some CPUs (it raises "DNNL does
+    not support bf16/f16 backward" on AVX2-VNNI-2 machines), and PyTorch's own CPU kernels do.
+    Anywhere else it changes nothing."""
+    if device.type != "cpu" or precision != "bf16":
+        yield
+        return
+    previous = torch.backends.mkldnn.enabled
+    torch.backends.mkldnn.enabled = False
+    try:
+        yield
+    finally:
+        torch.backends.mkldnn.enabled = previous
 
 
 def step_inputs(batch: dict, normalizer: Normalizer):
@@ -238,12 +256,13 @@ def train(config: Config, tracker: Tracker) -> dict:
             total, count = 0.0, 0
             for batch in batches(train_loader, device):
                 frames, nu = step_inputs(batch, normalizer)
-                with autocast(precision, device):
-                    prediction = model(frames, nu)
-                errors = relative_l2(prediction.float(), normalizer.frames(batch["target"]))
-                loss = errors.mean()
-                optimizer.zero_grad(set_to_none=True)
-                loss.backward()
+                with cpu_bf16_backward(precision, device):
+                    with autocast(precision, device):
+                        prediction = model(frames, nu)
+                    errors = relative_l2(prediction.float(), normalizer.frames(batch["target"]))
+                    loss = errors.mean()
+                    optimizer.zero_grad(set_to_none=True)
+                    loss.backward()
                 optimizer.step()
                 total += float(errors.detach().sum())
                 count += errors.numel()

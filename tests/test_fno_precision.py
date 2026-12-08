@@ -11,7 +11,7 @@ from spectral.flow.store import write_dataset
 from spectral.fno.config import Config
 from spectral.fno.model import FNO2d, SpectralConv2d, relative_l2
 from spectral.fno.tracking import JsonTracker
-from spectral.fno.train import autocast, train
+from spectral.fno.train import autocast, cpu_bf16_backward, train
 
 
 def test_spectral_convolution_runs_in_float32_under_autocast():
@@ -26,10 +26,11 @@ def test_model_under_bf16_autocast_gives_finite_gradients():
     torch.manual_seed(0)
     model = FNO2d(3, 1, modes=4, width=8, layers=2, projection=16)
     frames, nu, target = torch.randn(4, 3, 16, 16), torch.randn(4), torch.randn(4, 1, 16, 16)
-    with autocast("bf16", torch.device("cpu")):
-        prediction = model(frames, nu)
-    assert prediction.dtype == torch.bfloat16  # the projection convolutions ran in bf16
-    relative_l2(prediction.float(), target).mean().backward()
+    with cpu_bf16_backward("bf16", torch.device("cpu")):
+        with autocast("bf16", torch.device("cpu")):
+            prediction = model(frames, nu)
+        assert prediction.dtype == torch.bfloat16  # the projection convolutions ran in bf16
+        relative_l2(prediction.float(), target).mean().backward()
     for name, p in model.named_parameters():
         assert p.grad.dtype == p.dtype, name  # optimizer state stays in full precision
         grad = torch.view_as_real(p.grad) if p.grad.is_complex() else p.grad
