@@ -5,14 +5,10 @@ the kernel (pruned transforms); naive computes the full transform and gathers.
 
     python bench/bench_fno.py --out docs/results/bench_fno.csv
 
-Rows (CSV columns as in spectral_bench; impl is the backend, n the grid side):
-
-    conv_fwd       one SpectralConv2d forward pass, no autograd
-    conv_fwd_bwd   forward and backward, with the input also needing a gradient as it does
-                   inside the network
-    fno_step       a whole training step of the baseline FNO on synthetic data in GPU memory:
-                   forward, relative L2 loss, backward, AdamW. With no data loader involved, its
-                   samples per second is the ceiling for training throughput
+Rows (CSV columns as in spectral_bench; impl is the backend, n the grid side): the operations
+of spectral.fno.workload, conv_fwd, conv_fwd_bwd, fno_step, and fno_step_bf16 (the training step
+under bfloat16 autocast). The training steps run on synthetic data in GPU memory, so their
+samples per second are the ceiling for training throughput.
 
 Measure on the charger with the GPU clock locked (docs/results/README.md).
 """
@@ -29,7 +25,7 @@ from pathlib import Path
 import torch
 
 from spectral.benchmark import Result, Timing, format_csv, time_cuda
-from spectral.fno.model import FNO2d, SpectralConv2d, relative_l2
+from spectral.fno.workload import workload
 
 
 def default_backends(device: str) -> list[str]:
@@ -54,44 +50,13 @@ def time_cpu(fn: Callable[[], object], *, warmup: int = 1, rounds: int = 3, iter
     return Timing(statistics.median(per_call), min(per_call), max(per_call))
 
 
-def cases(
-    backend: str, *, batch: int, width: int, n: int, modes: int, layers: int, device: str
-) -> dict[str, Callable[[], None]]:
-    """The three timed operations for one backend, each a no-argument function."""
-    torch.manual_seed(0)
-    layer = SpectralConv2d(width, width, modes, modes, backend).to(device)
-    x = torch.randn(batch, width, n, n, device=device, requires_grad=True)
-    grad = torch.randn(batch, width, n, n, device=device)
-
-    @torch.no_grad()
-    def conv_fwd():
-        layer(x)
-
-    def conv_fwd_bwd():
-        layer(x).backward(grad)
-
-    model = FNO2d(10, 1, modes=modes, width=width, layers=layers, backend=backend).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
-    frames = torch.randn(batch, 10, n, n, device=device)
-    nu = torch.randn(batch, device=device)
-    target = torch.randn(batch, 1, n, n, device=device)
-
-    def fno_step():
-        loss = relative_l2(model(frames, nu), target).mean()
-        optimizer.zero_grad(set_to_none=True)
-        loss.backward()
-        optimizer.step()
-
-    return {"conv_fwd": conv_fwd, "conv_fwd_bwd": conv_fwd_bwd, "fno_step": fno_step}
-
-
 def run(
     backends: list[str], *, batch: int, width: int, n: int, modes: int, layers: int, device: str
 ) -> list[Result]:
     timer = time_cuda if device == "cuda" else time_cpu
     results = []
     for backend in backends:
-        for op, fn in cases(
+        for op, fn in workload(
             backend, batch=batch, width=width, n=n, modes=modes, layers=layers, device=device
         ).items():
             timing = timer(fn)

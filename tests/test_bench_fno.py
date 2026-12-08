@@ -25,7 +25,7 @@ def test_cpu_smoke_run_writes_every_row(tmp_path):
     rows = read_results(out)
     expected = {
         (op, backend, 16, 2)
-        for op in ("conv_fwd", "conv_fwd_bwd", "fno_step")
+        for op in ("conv_fwd", "conv_fwd_bwd", "fno_step", "fno_step_bf16")
         for backend in ("torch", "torch_manual")
     }
     assert set(rows) == expected
