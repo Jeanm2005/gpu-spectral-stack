@@ -100,17 +100,33 @@ passes. The kernel computes all three products in the `(…, 2 m1, m2)` layout i
 Select it with `model.backend=fused` (or `fused:<impl>`). It uses the same FFTs as `spectral`
 and only replaces the mixing.
 
-**What it gained.** It gained little.
-- Per product, the kernel takes about half of `einsum`'s time: roughly 23 µs against 40–57 µs
-  on the baseline shape. For the products, permutes, and scaling passes together, one layer's
-  forward and backward pass save about 60 µs.
-- Next to the transforms that is small, and the whole spectral convolution changes by a few
-  percent.
-- In a full training step (four layers, the 1x1 convolutions, GELU, AdamW) the change is about
-  1 %.
+**What it gained.** It gained little: it makes the spectral convolution faster and the
+training step barely so. These numbers were measured with the clock locked at 1200 MHz, on the
+baseline shape (batch 32, width 32, 128 x 128 grid, 12 modes), from docs/results/bench_fno.csv
+and docs/results/profile_fno_*.csv.
 
-The mixing is a few MB of memory traffic and well under a GFLOP. Before fusion it was already a
-minor share of the step, so fusing it cannot move the total much. These first numbers come from
-an unlocked clock on battery, so they are a rough comparison. The locked-clock rows
-(`fused:stockham_r4` in docs/results/bench_fno.csv and the operator profile from
-tools/profile_fno.py) are the measurements to quote.
+| | `spectral:stockham_r4` (einsum) | `fused:stockham_r4` | change |
+|---|---:|---:|---:|
+| one product, forward (µs) | 73 | 48 | -34 % |
+| one product, weight gradient (µs) | 86 | 46 | -47 % |
+| spectral convolution, forward (ms) | 0.600 | 0.546 | -9 % |
+| spectral convolution, forward + backward (ms) | 2.048 | 1.720 | -16 % |
+| training step, fp32 (ms) | 36.49 | 35.30 | -3.3 % |
+| training step, bf16 (ms) | 31.75 | 30.63 | -3.5 % |
+
+The products themselves are not where the time went. In the operator profile, cuBLAS's batched
+GEMM inside `einsum` spends less time multiplying than this kernel does: 0.40 against 0.62 ms per
+training step over the twelve products. The gain comes from what `einsum` does around the
+multiply: it permutes into and out of the GEMM layout, and the backward pass adds separate
+scaling passes. Together, mixing and copies fall from 1.13 to 0.77 ms per step.
+
+The training step is dominated by everything else. In the fused profile:
+- the 1x1 convolutions take 48 % of the GPU time
+- elementwise adds 17 %
+- GELU 15 %
+- our FFTs 12 %
+- the mode mixing under 2 %
+
+Fusing the mixing could never move the step much. A faster kernel, such as one on Tensor Cores
+(the optional Task 3.7), would not change that either. The next step's time is in the 1x1
+convolutions and the elementwise work around them.
