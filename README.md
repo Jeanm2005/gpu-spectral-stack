@@ -56,6 +56,37 @@ Kolmogorov forcing) and turns it into a versioned, validated dataset. Details:
 The current dataset: 1024 trajectories at 128², 32 frames each, viscosity 1e-3 to 5e-3, every
 trajectory resolved ([dataset card](reports/DATASET_CARD.md)).
 
+## Phase 3: Fourier neural operator
+
+`python/spectral/fno/` trains an FNO that steps the vorticity field forward, with the spectral
+convolution as a custom autograd function on the Phase 1 kernels. The backward pass is derived
+by hand in [docs/SPECTRAL_CONV.md](docs/SPECTRAL_CONV.md) and checked against autograd.
+
+- interchangeable backends (`model.backend`): `torch` (`torch.fft` + einsum), `spectral` (our
+  pruned transforms + einsum), and `fused` (our pruned transforms + a CUDA mode-mixing kernel
+  for the forward product and both gradients)
+- bf16 autocast (`train.precision=bf16`), MLflow tracking, checkpoints, and an evaluation CLI
+  that measures one-step and rollout error and registers the model
+  (`python -m spectral.fno.evaluate`)
+- operator profiles of a training step per backend (`tools/profile_fno.py`)
+
+Six 50-epoch runs on the same data and seed, clock locked at 1200 MHz
+(`tools/compare_backends.sh`, raw numbers in
+[docs/results/fno_runs.csv](docs/results/fno_runs.csv)):
+
+| Backend | Precision | Best test rel. L2 | Samples/s | Speedup | Peak MB |
+|---|---|---:|---:|---:|---:|
+| torch | fp32 | 0.0616 | 473 | 1.00x | 1498 |
+| torch | bf16 | 0.0617 | 509 | 1.07x | 1260 |
+| spectral | fp32 | 0.0616 | 813 | 1.72x | 1499 |
+| spectral | bf16 | 0.0617 | 923 | 1.95x | 1004 |
+| fused | fp32 | 0.0616 | 854 | 1.80x | 1435 |
+| fused | bf16 | 0.0618 | 973 | 2.05x | 939 |
+
+All six reach the same accuracy. Training runs 1.72x faster on our transforms than on
+`torch.fft`. The fused mixing kernel adds 5 %, and bf16 adds another 14 % on our kernels
+(8 % on the torch backend) while cutting their peak memory by about a third.
+
 ## Results
 
 Measured on an RTX 5080 Laptop GPU with the core clock locked; machine, conditions, and every

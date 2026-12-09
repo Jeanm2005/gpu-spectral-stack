@@ -1,0 +1,7 @@
+run_name,backend,precision,epochs,best_test_rel_l2,final_test_rel_l2,epoch_s,samples_per_s,peak_memory_mb
+fno-fused-bf16,fused,bf16,50,0.0618,0.0618,20.3,972.7,938.9
+fno-fused-fp32,fused,fp32,50,0.0616,0.0616,23.1,854.2,1434.8
+fno-spectral-bf16,spectral,bf16,50,0.0617,0.0617,21.4,922.8,1003.7
+fno-spectral-fp32,spectral,fp32,50,0.0616,0.0616,24.2,813.4,1498.7
+fno-torch-bf16,torch,bf16,50,0.0617,0.0617,38.7,508.9,1259.7
+fno-torch-fp32,torch,fp32,50,0.0616,0.0616,41.6,473.4,1498.1

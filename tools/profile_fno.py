@@ -32,14 +32,15 @@ import sys
 from pathlib import Path
 
 import torch
+from torch.autograd import DeviceType
 from torch.profiler import ProfilerActivity, profile
 
 from spectral.fno.workload import workload
 
 CATEGORIES: list[tuple[str, re.Pattern]] = [
+    ("mode mixing", re.compile(r"^spectral::mode_mix|^aten::(bmm|mm|matmul|einsum)$")),
     ("fft (ours)", re.compile(r"^spectral::")),
     ("fft (torch.fft)", re.compile(r"_fft_")),
-    ("mode mixing", re.compile(r"^aten::(bmm|mm|matmul|einsum)$")),
     ("1x1 conv", re.compile(r"conv")),
     ("activation", re.compile(r"gelu")),
     ("optimizer", re.compile(r"_foreach_|adam", re.IGNORECASE)),
@@ -87,7 +88,14 @@ def profile_op(fn, *, steps: int, warmup: int, device: str, trace: Path | None):
     if trace is not None:
         trace.parent.mkdir(parents=True, exist_ok=True)
         prof.export_chrome_trace(str(trace))
-    return [(e.key, self_time_us(e, device) / 1e3 / steps) for e in prof.key_averages()]
+    # key_averages() lists every CUDA kernel as an entry of its own as well as crediting its time
+    # to the operator that launched it, so summing all entries counts each kernel twice. Only
+    # the operators (CPU-side entries) are summed: their self device time covers every kernel.
+    return [
+        (e.key, self_time_us(e, device) / 1e3 / steps)
+        for e in prof.key_averages()
+        if e.device_type == DeviceType.CPU
+    ]
 
 
 def summarize(ops: list[tuple[str, float]]) -> list[tuple[str, float, float]]:

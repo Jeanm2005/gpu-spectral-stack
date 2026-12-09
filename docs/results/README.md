@@ -10,6 +10,9 @@ files by `python tools/make_figures.py`, and the tables in the top-level README 
 | `bench_batch.csv` | 1D complex FFTs at fixed sizes over a range of batch counts | `./build/spectral_bench --op fft_c2c --sizes 64,1024,4096 --batches 1,8,64,512,4096 --out docs/results/bench_batch.csv` |
 | `bench_torch.csv` | the same for torch.fft, to show PyTorch's overhead over raw cuFFT | `python bench/bench_torch.py --out docs/results/bench_torch.csv` |
 | `bench_rf.csv` | `spectral.rf` overlap-save FIR (63 and 1025 taps) and windowed spectrum on 2^22 samples, with cuFFT and with each of our FFTs | `python bench/bench_rf.py --out docs/results/bench_rf.csv` |
+| `bench_fno.csv` | the FNO spectral convolution (forward, forward + backward) and a whole training step on synthetic data, in fp32 and bf16, for every backend (`torch`, `torch_manual`, `spectral:<impl>`, `fused:stockham_r4`), at the baseline shape | `python bench/bench_fno.py --out docs/results/bench_fno.csv` |
+| `profile_fno_*.csv` | where a training step's GPU time goes, by category of operator (FFT, mode mixing, 1x1 conv, activation, optimizer, copies, loss), per backend and precision | `python tools/profile_fno.py --backend spectral --out docs/results/profile_fno_spectral.csv` (and `--backend torch`, `--backend fused`, `--op fno_step_bf16`) |
+| `fno_runs.csv` | full training runs per backend and precision: best and final test relative L2 error, median epoch time and samples/s, peak GPU memory | `BACKENDS="torch spectral fused" tools/compare_backends.sh` (which ends with `python tools/fno_report.py --prefix fno- --min-epochs 50 --out docs/results/fno_runs.csv`) |
 | `peaks.json` | achievable DRAM bandwidth and FP32 throughput: the roofline's ceilings | `./build/spectral_peaks --out docs/results/peaks.json` |
 
 ## Machine and conditions
@@ -34,7 +37,6 @@ within 0.5 % on nearly every row.
 The cost is absolute speed: these numbers are below what the GPU reaches in short bursts at
 boost clocks (a copy kernel briefly reached 757 GB/s unlocked, against the datasheet's 896).
 Comparisons between implementations, which are the point of this repository, are unaffected.
-
 
 ## Benchmark checklist
 
@@ -81,6 +83,16 @@ change, with the `bench_compare` output in the commit message. A full refresh:
 ./build/spectral_bench --op fft_c2c --sizes 64,1024,4096 --batches 1,8,64,512,4096 \
     --out docs/results/bench_batch.csv
 python bench/bench_torch.py --out docs/results/bench_torch.csv
+python bench/bench_fno.py --out docs/results/bench_fno.csv
+python tools/profile_fno.py --backend spectral --out docs/results/profile_fno_spectral.csv
+python tools/profile_fno.py --backend spectral --op fno_step_bf16 \
+    --out docs/results/profile_fno_spectral_bf16.csv
+python tools/profile_fno.py --backend torch --out docs/results/profile_fno_torch.csv
+python tools/profile_fno.py --backend fused --out docs/results/profile_fno_fused.csv
 python tools/make_figures.py
 python tools/results_table.py
 ```
+
+`fno_runs.csv` is not part of the refresh: it comes from full training runs
+(`BACKENDS="torch spectral fused" tools/compare_backends.sh`, six runs, about 2.5 hours here),
+redone only when the model or the training setup changes.

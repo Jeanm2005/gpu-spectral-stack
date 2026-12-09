@@ -39,6 +39,7 @@ def test_report_compares_runs_from_mlflow(tmp_path):
     assert (base["best_test_rel_l2"], base["final_test_rel_l2"]) == (0.20, 0.25)
     assert (base["epoch_s"], base["samples_per_s"], base["epochs"]) == (8.0, 600.0, 3)
     assert fast["precision"] == "bf16" and fast["peak_memory_mb"] is None
+    assert tool.collect(uri, "fno", "fno-", min_epochs=4) == []
     table = tool.to_markdown(list(rows.values()))
     assert "| fno-spectral-bf16 | spectral | bf16 | 0.2100 | 1000 | 1.67x |" in table
     out = tmp_path / "runs.csv"

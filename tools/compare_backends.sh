@@ -29,4 +29,4 @@ for backend in $BACKENDS; do
     done
 done
 
-python tools/fno_report.py --prefix fno- --out docs/results/fno_runs.csv
+python tools/fno_report.py --prefix fno- --min-epochs "$EPOCHS" --out docs/results/fno_runs.csv

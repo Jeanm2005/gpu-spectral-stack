@@ -1,0 +1,15 @@
+# device: NVIDIA GeForce RTX 5080 Laptop GPU
+# torch 2.14.1+cu130, CUDA 13.0
+# operation: fno_step, backend torch
+# shape: batch 32, width 32, 128 x 128 grid, 12 modes, 4 layers
+# self cuda time per step, averaged over 10 profiled steps after 5 warm-up steps; the profiler adds a little overhead
+category,ms_per_step,percent
+1x1 conv,16.4720,25.8
+elementwise,14.9193,23.3
+copies and casts,13.7704,21.5
+fft (torch.fft),10.1951,15.9
+activation,4.9135,7.7
+loss and reductions,1.7129,2.7
+other,1.2789,2.0
+mode mixing,0.4021,0.6
+optimizer,0.2873,0.4
