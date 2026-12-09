@@ -7,6 +7,10 @@ Fourier Neural Operator.
 Builds on [gpu-rf-pipeline](https://github.com/Jeanm2005/gpu-rf-pipeline), which provides the
 radio signal-processing side.
 
+The write-up, [docs/WRITEUP.md](docs/WRITEUP.md), covers the whole arc: radio, then physics, then
+the learned operator. It includes the gradient derivation, the Nsight evidence, and what did not
+speed up and why.
+
 ## What is here (Phase 1: FFT kernels)
 
 Every implementation stays selectable by name, so each optimization is measured against the one
