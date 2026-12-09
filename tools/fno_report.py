@@ -38,7 +38,7 @@ COLUMNS = [
 ]
 
 
-def collect(uri: str, experiment: str, prefix: str = "") -> list[dict]:
+def collect(uri: str, experiment: str, prefix: str = "", min_epochs: int = 0) -> list[dict]:
     import mlflow
     from mlflow.tracking import MlflowClient
 
@@ -63,7 +63,7 @@ def collect(uri: str, experiment: str, prefix: str = "") -> list[dict]:
             return [m.value for m in client.get_metric_history(run_id, key)]
 
         test = history("test_rel_l2")
-        if not test:
+        if not test or len(test) < min_epochs:
             continue
         memory = history("peak_memory_mb")
         params = run.data.params
@@ -126,10 +126,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--uri", default=DEFAULT_MLFLOW_URI, help="MLflow tracking URI")
     parser.add_argument("--experiment", default="fno")
     parser.add_argument("--prefix", default="", help="only runs whose name starts with this")
+    parser.add_argument(
+        "--min-epochs", type=int, default=0, help="skip runs with fewer epochs (smoke runs)"
+    )
     parser.add_argument("--out", type=Path, help="CSV file (default: no CSV)")
     args = parser.parse_args(argv)
 
-    rows = collect(args.uri, args.experiment, args.prefix)
+    rows = collect(args.uri, args.experiment, args.prefix, args.min_epochs)
     if not rows:
         print("no finished runs with test metrics", file=sys.stderr)
         return 1
